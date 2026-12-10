@@ -64,6 +64,22 @@ public class JsonBenchmarkReportParserDirectoryTests : IDisposable
     }
 
     [Fact]
+    public async Task ParseDirectoryAsync_MalformedReport_ExceptionNamesReportFile()
+    {
+        WriteReport("a-report-full.json", ("MyBenchmarks.Fine()", 100.0));
+        File.WriteAllText(
+            Path.Combine(_directory, "b-report-full.json"),
+            """{ "Benchmarks": [ { "FullName": "MyBenchmarks.Broken()", "Statistics": { "StandardDeviation": 1.0 } } ] }""");
+
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(
+            () => new JsonBenchmarkReportParser().ParseDirectoryAsync(_directory));
+
+        Assert.Contains("b-report-full.json", exception.Message);
+        Assert.Contains("Benchmarks[0]", exception.Message);
+        Assert.Contains("'Mean'", exception.Message);
+    }
+
+    [Fact]
     public async Task ParseDirectoryAsync_EmptyDirectory_ReturnsEmptyList()
     {
         var results = await new JsonBenchmarkReportParser().ParseDirectoryAsync(_directory);

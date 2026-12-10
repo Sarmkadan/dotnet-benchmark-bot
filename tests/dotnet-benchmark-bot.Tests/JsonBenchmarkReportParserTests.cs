@@ -208,6 +208,53 @@ public class JsonBenchmarkReportParserTests
             () => ParseAsync(TwoBenchmarksReport, cancellationSource.Token));
     }
 
+    [Fact]
+    public async Task ParseAsync_DuplicateFullNameInOneStream_KeepsFirstOccurrence()
+    {
+        const string json = """
+            {
+              "Title": "MyBenchmarks-20261024-120000",
+              "Benchmarks": [
+                {
+                  "FullName": "MyBenchmarks.Parse(size: 1024)",
+                  "Statistics": { "Mean": 1234.5, "StandardDeviation": 12.3 }
+                },
+                {
+                  "FullName": "MyBenchmarks.Parse(size: 1024)",
+                  "Statistics": { "Mean": 9999.0, "StandardDeviation": 99.9 }
+                }
+              ]
+            }
+            """;
+
+        var results = await ParseAsync(json);
+
+        var result = Assert.Single(results);
+        Assert.Equal("MyBenchmarks.Parse(size: 1024)", result.FullName);
+        Assert.Equal(1234.5, result.MeanNanoseconds);
+        Assert.Equal(12.3, result.StdDevNanoseconds);
+    }
+
+    [Theory]
+    [InlineData("""{ "Statistics": { "Mean": 1.0, "StandardDeviation": 0.1 } }""", "'FullName'")]
+    [InlineData("""{ "FullName": null, "Statistics": { "Mean": 1.0, "StandardDeviation": 0.1 } }""", "'FullName'")]
+    [InlineData("""{ "FullName": 42, "Statistics": { "Mean": 1.0, "StandardDeviation": 0.1 } }""", "'FullName'")]
+    [InlineData("""{ "FullName": "MyBenchmarks.Second()", "Statistics": { "StandardDeviation": 0.1 } }""", "'Mean'")]
+    [InlineData("""{ "FullName": "MyBenchmarks.Second()", "Statistics": { "Mean": null, "StandardDeviation": 0.1 } }""", "'Mean'")]
+    [InlineData("""{ "FullName": "MyBenchmarks.Second()", "Statistics": { "Mean": "fast", "StandardDeviation": 0.1 } }""", "'Mean'")]
+    [InlineData("""{ "FullName": "MyBenchmarks.Second()", "Statistics": { "Mean": 1.0 } }""", "'StandardDeviation'")]
+    [InlineData("""{ "FullName": "MyBenchmarks.Second()", "Statistics": { "Mean": 1.0, "StandardDeviation": "n/a" } }""", "'StandardDeviation'")]
+    public async Task ParseAsync_MalformedBenchmark_ThrowsInvalidDataExceptionWithIndexAndField(string secondBenchmark, string expectedField)
+    {
+        const string firstBenchmark = """{ "FullName": "MyBenchmarks.First()", "Statistics": { "Mean": 1.0, "StandardDeviation": 0.1 } }""";
+        var json = $$"""{ "Benchmarks": [{{firstBenchmark}}, {{secondBenchmark}}] }""";
+
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(() => ParseAsync(json));
+
+        Assert.Contains("Benchmarks[1]", exception.Message);
+        Assert.Contains(expectedField, exception.Message);
+    }
+
     private static Task<IReadOnlyList<BenchmarkResult>> ParseAsync(string json, CancellationToken cancellationToken = default)
     {
         var parser = new JsonBenchmarkReportParser();

@@ -12,9 +12,10 @@ public interface IBenchmarkReportParser
     /// </summary>
     /// <param name="reportStream">Stream positioned at the beginning of the JSON document.</param>
     /// <param name="cancellationToken">Token to cancel the parse.</param>
-    /// <returns>All benchmark measurements found in the report.</returns>
+    /// <returns>One measurement per <c>FullName</c>; when a name repeats, the first occurrence is kept.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="reportStream"/> is <c>null</c>.</exception>
     /// <exception cref="ArgumentException"><paramref name="reportStream"/> is not readable.</exception>
+    /// <exception cref="InvalidDataException">The report lacks a <c>Benchmarks</c> array, or a benchmark with statistics has a missing or non-numeric <c>FullName</c>, <c>Mean</c> or <c>StandardDeviation</c>.</exception>
     Task<IReadOnlyList<BenchmarkResult>> ParseAsync(Stream reportStream, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -22,8 +23,9 @@ public interface IBenchmarkReportParser
     /// </summary>
     /// <param name="artifactsDirectory">Path to the <c>BenchmarkDotNet.Artifacts/results</c> directory.</param>
     /// <param name="cancellationToken">Token to cancel the parse.</param>
-    /// <returns>All benchmark measurements across all report files.</returns>
+    /// <returns>All benchmark measurements across all report files; when a name repeats, the first occurrence in file-name order is kept.</returns>
     /// <exception cref="ArgumentException"><paramref name="artifactsDirectory"/> is <c>null</c>, empty, or whitespace.</exception>
+    /// <exception cref="InvalidDataException">A report file is malformed; the message names the file.</exception>
     Task<IReadOnlyList<BenchmarkResult>> ParseDirectoryAsync(string artifactsDirectory, CancellationToken cancellationToken = default);
 }
 
@@ -35,6 +37,7 @@ public sealed class JsonBenchmarkReportParser : IBenchmarkReportParser
     /// <inheritdoc />
     /// <exception cref="ArgumentNullException"><paramref name="reportStream"/> is <c>null</c>.</exception>
     /// <exception cref="ArgumentException"><paramref name="reportStream"/> is not readable.</exception>
+    /// <exception cref="InvalidDataException">The report is malformed. See <see cref="IBenchmarkReportParser.ParseAsync"/>.</exception>
     public Task<IReadOnlyList<BenchmarkResult>> ParseAsync(Stream reportStream, CancellationToken cancellationToken = default)
     {
         // Validate synchronously so bad arguments throw at the call site, not inside the returned Task.
@@ -63,21 +66,67 @@ public sealed class JsonBenchmarkReportParser : IBenchmarkReportParser
         }
 
         var results = new List<BenchmarkResult>();
-        foreach (var benchmark in benchmarks.EnumerateArray())
+        var seenFullNames = new HashSet<string>(StringComparer.Ordinal);
+        for (var index = 0; index < benchmarks.GetArrayLength(); index++)
         {
+            var benchmark = benchmarks[index];
+
             // A failed benchmark has no statistics; there is nothing to compare.
             if (!benchmark.TryGetProperty("Statistics", out var statistics) || statistics.ValueKind != JsonValueKind.Object)
             {
                 continue;
             }
 
-            var fullName = benchmark.GetProperty("FullName").GetString()!;
-            var mean = statistics.GetProperty("Mean").GetDouble();
-            var standardDeviation = statistics.GetProperty("StandardDeviation").GetDouble();
-            results.Add(new BenchmarkResult(fullName, mean, standardDeviation, ReadAllocatedBytes(benchmark)));
+            var fullName = ReadFullName(benchmark, index);
+            var mean = ReadNumber(statistics, "Mean", index, fullName);
+            var standardDeviation = ReadNumber(statistics, "StandardDeviation", index, fullName);
+
+            // The first occurrence wins; later duplicates of the same benchmark are ignored.
+            if (seenFullNames.Add(fullName))
+            {
+                results.Add(new BenchmarkResult(fullName, mean, standardDeviation, ReadAllocatedBytes(benchmark)));
+            }
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// Reads the <c>FullName</c> of a benchmark element.
+    /// </summary>
+    /// <param name="benchmark">A single element of the <c>Benchmarks</c> array.</param>
+    /// <param name="index">Position of the element in the <c>Benchmarks</c> array, used in error messages.</param>
+    /// <returns>The benchmark's full name; may be empty if the report contains an empty string.</returns>
+    /// <exception cref="InvalidDataException"><c>FullName</c> is missing, <c>null</c>, or not a string.</exception>
+    private static string ReadFullName(JsonElement benchmark, int index)
+    {
+        if (benchmark.TryGetProperty("FullName", out var fullName) && fullName.ValueKind == JsonValueKind.String)
+        {
+            return fullName.GetString()!;
+        }
+
+        throw new InvalidDataException($"Benchmarks[{index}]: 'FullName' is missing, null, or not a string");
+    }
+
+    /// <summary>
+    /// Reads a numeric property from a benchmark's <c>Statistics</c> object.
+    /// </summary>
+    /// <param name="statistics">The <c>Statistics</c> object of a benchmark element.</param>
+    /// <param name="propertyName">Name of the numeric property to read.</param>
+    /// <param name="index">Position of the benchmark in the <c>Benchmarks</c> array, used in error messages.</param>
+    /// <param name="fullName">Full name of the benchmark, used in error messages.</param>
+    /// <returns>The property value as a double, in the unit BenchmarkDotNet exports it (nanoseconds for time values).</returns>
+    /// <exception cref="InvalidDataException">The property is missing, or is not a number representable as a double.</exception>
+    private static double ReadNumber(JsonElement statistics, string propertyName, int index, string fullName)
+    {
+        if (statistics.TryGetProperty(propertyName, out var value)
+            && value.ValueKind == JsonValueKind.Number
+            && value.TryGetDouble(out var number))
+        {
+            return number;
+        }
+
+        throw new InvalidDataException($"Benchmarks[{index}] ('{fullName}'): '{propertyName}' is missing or not a number");
     }
 
     /// <summary>
@@ -103,6 +152,7 @@ public sealed class JsonBenchmarkReportParser : IBenchmarkReportParser
     /// <inheritdoc />
     /// <exception cref="ArgumentException"><paramref name="artifactsDirectory"/> is <c>null</c>, empty, or whitespace.</exception>
     /// <exception cref="DirectoryNotFoundException">The artifacts directory does not exist.</exception>
+    /// <exception cref="InvalidDataException">A report file is malformed; the message names the file.</exception>
     public Task<IReadOnlyList<BenchmarkResult>> ParseDirectoryAsync(string artifactsDirectory, CancellationToken cancellationToken = default)
     {
         // Validate synchronously so bad arguments throw at the call site, not inside the returned Task.
@@ -133,7 +183,17 @@ public sealed class JsonBenchmarkReportParser : IBenchmarkReportParser
             cancellationToken.ThrowIfCancellationRequested();
 
             await using var stream = new FileStream(reportFile, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 4096, useAsync: true);
-            foreach (var result in await ParseCoreAsync(stream, cancellationToken))
+            IReadOnlyList<BenchmarkResult> parsed;
+            try
+            {
+                parsed = await ParseCoreAsync(stream, cancellationToken);
+            }
+            catch (InvalidDataException ex)
+            {
+                throw new InvalidDataException($"Report '{Path.GetFileName(reportFile)}': {ex.Message}", ex);
+            }
+
+            foreach (var result in parsed)
             {
                 // The first occurrence wins; later duplicates of the same benchmark are ignored.
                 if (seenFullNames.Add(result.FullName))
