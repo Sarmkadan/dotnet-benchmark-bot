@@ -78,7 +78,7 @@ Console.WriteLine(report.Markdown);
 
 #### Register with dependency injection
 
-`AddDotnetBenchmarkBot` registers the default stages, `BenchmarkPipeline` and `BenchmarkBotOptions`. `IPullRequestCommenter` is registered only when `GitHubToken` is set. The consuming project needs the `Microsoft.Extensions.DependencyInjection` package for `ServiceCollection`.
+`AddDotnetBenchmarkBot` registers the default stages, `BenchmarkPipeline` and `BenchmarkBotOptions`. The pipeline is built on first resolution: it uses an `IPullRequestCommenter` you registered in the container, otherwise it creates a GitHub commenter only when `GitHubToken` is non-empty at that point. Options can come from any source (the callback, `services.Configure`, configuration); `IPullRequestCommenter` itself is not registered as a service by default. The consuming project needs the `Microsoft.Extensions.DependencyInjection` package for `ServiceCollection`.
 
 ```csharp
 using DotnetBenchmarkBot;

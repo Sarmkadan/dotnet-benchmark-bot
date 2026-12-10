@@ -1,3 +1,4 @@
+using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -40,13 +41,76 @@ public class ServiceCollectionExtensionsTests
     }
 
     [Fact]
-    public void AddDotnetBenchmarkBot_WithToken_RegistersCommenter()
+    public void AddDotnetBenchmarkBot_WithToken_PipelineGetsGitHubCommenter()
     {
         using var provider = new ServiceCollection()
             .AddDotnetBenchmarkBot(o => o.GitHubToken = "test-token")
             .BuildServiceProvider();
 
-        Assert.IsType<GitHubPullRequestCommenter>(provider.GetRequiredService<IPullRequestCommenter>());
+        Assert.IsType<GitHubPullRequestCommenter>(CommenterOf(provider.GetRequiredService<BenchmarkPipeline>()));
+    }
+
+    [Fact]
+    public void AddDotnetBenchmarkBot_TokenConfiguredAfterRegistration_PipelineGetsCommenter()
+    {
+        var services = new ServiceCollection().AddDotnetBenchmarkBot();
+        services.Configure<BenchmarkBotOptions>(o => o.GitHubToken = "test-token");
+
+        using var provider = services.BuildServiceProvider();
+
+        Assert.IsType<GitHubPullRequestCommenter>(CommenterOf(provider.GetRequiredService<BenchmarkPipeline>()));
+    }
+
+    [Fact]
+    public void AddDotnetBenchmarkBot_WithoutTokenConfiguredAfterRegistration_PipelineHasNoCommenter()
+    {
+        using var provider = new ServiceCollection()
+            .AddDotnetBenchmarkBot()
+            .BuildServiceProvider();
+
+        Assert.Null(CommenterOf(provider.GetRequiredService<BenchmarkPipeline>()));
+    }
+
+    [Fact]
+    public void AddDotnetBenchmarkBot_ConfigureCallback_RunsExactlyOnce()
+    {
+        var calls = 0;
+        using var provider = new ServiceCollection()
+            .AddDotnetBenchmarkBot(o =>
+            {
+                calls++;
+                o.GitHubToken = "test-token";
+            })
+            .BuildServiceProvider();
+
+        _ = provider.GetRequiredService<BenchmarkPipeline>();
+        _ = provider.GetRequiredService<IOptions<BenchmarkBotOptions>>().Value;
+        _ = provider.GetRequiredService<IOptions<BenchmarkBotOptions>>().Value;
+
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public void AddDotnetBenchmarkBot_CustomCommenterRegisteredBefore_IsUsedByPipeline()
+    {
+        var custom = new RecordingCommenter();
+        using var provider = new ServiceCollection()
+            .AddSingleton<IPullRequestCommenter>(custom)
+            .AddDotnetBenchmarkBot(o => o.GitHubToken = "test-token")
+            .BuildServiceProvider();
+
+        Assert.Same(custom, CommenterOf(provider.GetRequiredService<BenchmarkPipeline>()));
+    }
+
+    private static IPullRequestCommenter? CommenterOf(BenchmarkPipeline pipeline) =>
+        (IPullRequestCommenter?)typeof(BenchmarkPipeline)
+            .GetField("_commenter", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(pipeline);
+
+    private sealed class RecordingCommenter : IPullRequestCommenter
+    {
+        public Task<Uri> UpsertCommentAsync(PullRequestRef pullRequest, string body, string marker, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new Uri("https://example.test/comment/1"));
     }
 
     [Fact]
