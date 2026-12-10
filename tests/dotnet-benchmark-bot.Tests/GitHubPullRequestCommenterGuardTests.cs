@@ -39,6 +39,26 @@ public class GitHubPullRequestCommenterGuardTests
         Assert.Equal("repository", ex.ParamName);
     }
 
+    [Theory]
+    [InlineData(".")]
+    [InlineData("..")]
+    public void PullRequestRef_OwnerDotSegment_ThrowsArgumentException(string owner)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => new PullRequestRef(owner, "r", 1));
+
+        Assert.Equal("owner", ex.ParamName);
+    }
+
+    [Theory]
+    [InlineData(".")]
+    [InlineData("..")]
+    public void PullRequestRef_RepositoryDotSegment_ThrowsArgumentException(string repository)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => new PullRequestRef("a", repository, 1));
+
+        Assert.Equal("repository", ex.ParamName);
+    }
+
     [Fact]
     public void PullRequestRef_NumberZero_ThrowsArgumentOutOfRangeException()
     {

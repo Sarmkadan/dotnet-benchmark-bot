@@ -139,7 +139,13 @@ public sealed class GitHubActionsContext
             return false;
         }
 
-        owner = value[..slashIndex];
+        var candidateOwner = value[..slashIndex];
+        if (candidateOwner is "." or ".." || candidateRepository is "." or "..")
+        {
+            return false;
+        }
+
+        owner = candidateOwner;
         repository = candidateRepository;
         return true;
     }

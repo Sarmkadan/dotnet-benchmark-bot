@@ -154,6 +154,39 @@ public class GitHubPullRequestCommenterTests
         Assert.StartsWith("/repos/o/r/issues/7/comments", requested.AbsolutePath, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task UpsertCommentAsync_OwnerWithQueryAndFragmentChars_EscapesOwnerInPath()
+    {
+        var handler = new StubHandler();
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.OK, "[]"));
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.Created, """{"id":4,"body":"x","html_url":"https://github.com/o/r/pull/7#issuecomment-4"}"""));
+        using var httpClient = new HttpClient(handler);
+        var commenter = new GitHubPullRequestCommenter(httpClient, "tok");
+
+        await commenter.UpsertCommentAsync(new PullRequestRef("a?per_page=1#x", "r", 7), Marker + "\nbody", Marker);
+
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal("/repos/a%3Fper_page%3D1%23x/r/issues/7/comments?per_page=100&page=1", handler.Requests[0].Path);
+        Assert.Equal("/repos/a%3Fper_page%3D1%23x/r/issues/7/comments", handler.Requests[1].Path);
+    }
+
+    [Fact]
+    public async Task UpsertCommentAsync_RepositoryWithQueryChars_EscapesRepositoryAndStaysUnderRepos()
+    {
+        var handler = new StubHandler();
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.OK, """[{"id":11,"body":"<!-- m -->old","html_url":"https://github.com/o/r/pull/7#issuecomment-11"}]"""));
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.OK, """{"id":11,"body":"<!-- m -->new","html_url":"https://github.com/o/r/pull/7#issuecomment-11"}"""));
+        using var httpClient = new HttpClient(handler);
+        var commenter = new GitHubPullRequestCommenter(httpClient, "tok");
+
+        await commenter.UpsertCommentAsync(new PullRequestRef("o", "repo?per_page=1", 7), Marker + "\nbody", Marker);
+
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal("/repos/o/repo%3Fper_page%3D1/issues/7/comments?per_page=100&page=1", handler.Requests[0].Path);
+        Assert.Equal("/repos/o/repo%3Fper_page%3D1/issues/comments/11", handler.Requests[1].Path);
+        Assert.All(handler.Requests, r => Assert.StartsWith("/repos/", r.Path, StringComparison.Ordinal));
+    }
+
     private static HttpResponseMessage JsonResponse(HttpStatusCode status, string json) =>
         new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
 

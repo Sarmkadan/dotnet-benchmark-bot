@@ -13,11 +13,11 @@ public sealed record PullRequestRef
     /// <summary>
     /// Creates a validated reference to a pull request.
     /// </summary>
-    /// <param name="owner">Repository owner (user or organization). Must be non-empty and must not contain <c>/</c>.</param>
-    /// <param name="repository">Repository name. Must be non-empty and must not contain <c>/</c>.</param>
+    /// <param name="owner">Repository owner (user or organization). Must be non-empty, must not contain <c>/</c>, and must not be <c>.</c> or <c>..</c>.</param>
+    /// <param name="repository">Repository name. Must be non-empty, must not contain <c>/</c>, and must not be <c>.</c> or <c>..</c>.</param>
     /// <param name="number">Pull request number. Must be at least 1.</param>
     /// <exception cref="ArgumentNullException"><paramref name="owner"/> or <paramref name="repository"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="owner"/> or <paramref name="repository"/> is empty, whitespace, or contains <c>/</c>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="owner"/> or <paramref name="repository"/> is empty, whitespace, contains <c>/</c>, or is <c>.</c> or <c>..</c>.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="number"/> is less than 1.</exception>
     public PullRequestRef(string owner, string repository, int number)
     {
@@ -30,9 +30,19 @@ public sealed record PullRequestRef
             throw new ArgumentException("Owner must not contain '/'.", nameof(owner));
         }
 
+        if (owner is "." or "..")
+        {
+            throw new ArgumentException("Owner must not be '.' or '..'.", nameof(owner));
+        }
+
         if (repository.Contains('/', StringComparison.Ordinal))
         {
             throw new ArgumentException("Repository must not contain '/'.", nameof(repository));
+        }
+
+        if (repository is "." or "..")
+        {
+            throw new ArgumentException("Repository must not be '.' or '..'.", nameof(repository));
         }
 
         Owner = owner;
@@ -139,16 +149,23 @@ public sealed class GitHubPullRequestCommenter : IPullRequestCommenter
 
         var existing = await FindExistingCommentAsync(pullRequest, marker, cancellationToken);
         var comment = existing is null
-            ? await SendAsync<IssueComment>(HttpMethod.Post, $"repos/{pullRequest.Owner}/{pullRequest.Repository}/issues/{pullRequest.Number}/comments", payloadBody, cancellationToken)
-            : await SendAsync<IssueComment>(HttpMethod.Patch, $"repos/{pullRequest.Owner}/{pullRequest.Repository}/issues/comments/{existing.Id}", payloadBody, cancellationToken);
+            ? await SendAsync<IssueComment>(HttpMethod.Post, $"{RepositoryPath(pullRequest)}/issues/{pullRequest.Number}/comments", payloadBody, cancellationToken)
+            : await SendAsync<IssueComment>(HttpMethod.Patch, $"{RepositoryPath(pullRequest)}/issues/comments/{existing.Id}", payloadBody, cancellationToken);
 
         return new Uri(comment.HtmlUrl);
     }
 
+    /// <summary>
+    /// Builds the <c>repos/{owner}/{repository}</c> request path with both segments percent-encoded,
+    /// so characters such as <c>?</c>, <c>#</c> or <c>%</c> cannot change the endpoint or query string.
+    /// </summary>
+    private static string RepositoryPath(PullRequestRef pullRequest) =>
+        $"repos/{Uri.EscapeDataString(pullRequest.Owner)}/{Uri.EscapeDataString(pullRequest.Repository)}";
+
     private async Task<IssueComment?> FindExistingCommentAsync(PullRequestRef pullRequest, string marker, CancellationToken cancellationToken)
     {
         const int pageSize = 100;
-        var commentsUrl = $"repos/{pullRequest.Owner}/{pullRequest.Repository}/issues/{pullRequest.Number}/comments";
+        var commentsUrl = $"{RepositoryPath(pullRequest)}/issues/{pullRequest.Number}/comments";
 
         for (var page = 1; ; page++)
         {

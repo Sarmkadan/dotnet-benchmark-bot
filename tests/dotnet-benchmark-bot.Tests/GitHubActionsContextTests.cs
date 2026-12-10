@@ -182,6 +182,9 @@ public class GitHubActionsContextTests
     [InlineData("owner/a/b#1")]
     [InlineData("own er/repo#1")]
     [InlineData("#1")]
+    [InlineData("../repo#1")]
+    [InlineData("owner/..#1")]
+    [InlineData("./repo#1")]
     public void TryParsePullRequestRef_InvalidValue_ReturnsFalse(string? value)
     {
         var parsed = GitHubActionsContext.TryParsePullRequestRef(value!, out var result);
