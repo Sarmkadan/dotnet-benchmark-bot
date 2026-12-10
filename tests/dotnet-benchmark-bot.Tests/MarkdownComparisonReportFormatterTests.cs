@@ -334,6 +334,55 @@ public class MarkdownComparisonReportFormatterTests
         Assert.Contains("\n", output, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Format_GenericNameWithBacktick_UsesLongerCodeSpanFence()
+    {
+        var output = new MarkdownComparisonReportFormatter().Format([C("MyBench`1.Run", RegressionVerdict.Regressed, 1.5)]);
+
+        Assert.Contains("| ``MyBench`1.Run`` | 1 us |", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Format_NameStartingWithBacktick_PadsCodeSpan()
+    {
+        var output = new MarkdownComparisonReportFormatter().Format([C("`Bench.A`", RegressionVerdict.Regressed, 1.5)]);
+
+        Assert.Contains("| `` `Bench.A` `` | 1 us |", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Format_NewlineInParameters_KeepsRowOnOneLine()
+    {
+        var output = new MarkdownComparisonReportFormatter().Format([C("Bench.Parse(\"a\nb\")", RegressionVerdict.Regressed, 1.5)]);
+
+        var rows = output.Split('\n').Where(line => line.Contains("Bench.Parse", StringComparison.Ordinal)).ToList();
+        var row = Assert.Single(rows);
+        Assert.Contains("| `Bench.Parse(\"a b\")` | 1 us |", row, StringComparison.Ordinal);
+        Assert.Contains(":red_circle: Regressed |", row, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Format_PipeAndBacktickInName_EscapesPipeInsideLongerFence()
+    {
+        var output = new MarkdownComparisonReportFormatter().Format([C("A|B`C", RegressionVerdict.Improved, 0.5)]);
+
+        var row = output.Split('\n').Single(line => line.Contains("A\\|B", StringComparison.Ordinal));
+        Assert.Contains("| ``A\\|B`C`` | 1 us |", row, StringComparison.Ordinal);
+        // Six columns mean seven unescaped pipes; the escaped pipe inside the name must not count.
+        Assert.Equal(7, row.Replace("\\|", string.Empty, StringComparison.Ordinal).Count(ch => ch == '|'));
+    }
+
+    [Fact]
+    public void Format_TitleWithClosingDetailsTag_IsEscaped()
+    {
+        var options = new ReportFormatOptions { Title = "</details>Injected" };
+
+        var output = new MarkdownComparisonReportFormatter().Format([C("Bench.A", RegressionVerdict.Improved, 0.5)], options);
+
+        Assert.Contains("## &lt;/details>Injected\n\n", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("</details>", output, StringComparison.Ordinal);
+    }
+
     private static BenchmarkComparison C(
         string name,
         RegressionVerdict verdict,

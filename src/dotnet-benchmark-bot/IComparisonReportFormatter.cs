@@ -54,7 +54,7 @@ public sealed class MarkdownComparisonReportFormatter : IComparisonReportFormatt
 
         if (!string.IsNullOrWhiteSpace(options.Title))
         {
-            builder.Append("## ").Append(options.Title).Append("\n\n");
+            builder.Append("## ").Append(options.Title.Replace("<", "&lt;", StringComparison.Ordinal)).Append("\n\n");
         }
 
         builder.Append(BenchmarkComparisonSummary.FromComparisons(comparisons).ToSummaryLine()).Append("\n\n");
@@ -111,7 +111,7 @@ public sealed class MarkdownComparisonReportFormatter : IComparisonReportFormatt
 
         foreach (var row in rows)
         {
-            var name = "`" + row.FullName.Replace("|", "\\|", StringComparison.Ordinal) + "`";
+            var name = FormatName(row.FullName);
             var baseline = row.Baseline is null ? "-" : DurationFormatter.FormatNanoseconds(row.Baseline.MeanNanoseconds);
             var candidate = row.Candidate is null ? "-" : DurationFormatter.FormatNanoseconds(row.Candidate.MeanNanoseconds);
             var ratio = DurationFormatter.FormatRatio(row.MeanRatio);
@@ -125,6 +125,41 @@ public sealed class MarkdownComparisonReportFormatter : IComparisonReportFormatt
                 .Append(alloc).Append(" | ")
                 .Append(FormatVerdict(row.Verdict)).Append(" |\n");
         }
+    }
+
+    // Wraps the name in a code span that a backtick inside the name cannot close early, and that
+    // cannot break the table row: line breaks become spaces and pipes are escaped.
+    private static string FormatName(string fullName)
+    {
+        var name = fullName
+            .Replace('\r', ' ')
+            .Replace('\n', ' ')
+            .Replace("|", "\\|", StringComparison.Ordinal);
+
+        // The fence must be longer than any backtick run in the content.
+        var fence = new string('`', LongestBacktickRun(name) + 1);
+
+        // CommonMark strips one space from each side when both are present, so pad when the content
+        // starts or ends with a backtick or a space; the stripped padding then restores the content.
+        var needsPadding = name.Length > 0 && (IsPaddingChar(name[0]) || IsPaddingChar(name[^1]));
+        var padding = needsPadding ? " " : string.Empty;
+
+        return fence + padding + name + padding + fence;
+    }
+
+    private static bool IsPaddingChar(char ch) => ch is '`' or ' ';
+
+    private static int LongestBacktickRun(string text)
+    {
+        var longest = 0;
+        var current = 0;
+        foreach (var ch in text)
+        {
+            current = ch == '`' ? current + 1 : 0;
+            longest = Math.Max(longest, current);
+        }
+
+        return longest;
     }
 
     private static string FormatVerdict(RegressionVerdict verdict) => verdict switch
