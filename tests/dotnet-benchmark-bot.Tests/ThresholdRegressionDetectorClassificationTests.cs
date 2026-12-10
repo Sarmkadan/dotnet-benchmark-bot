@@ -71,6 +71,36 @@ public class ThresholdRegressionDetectorClassificationTests
     }
 
     [Fact]
+    public void Compare_ZeroToNonZeroAllocationInsideNoiseBand_IsRegressed()
+    {
+        // Delta 0 is far inside 2 * max(stddev) = 1000, but allocation checks bypass the noise gate.
+        var comparison = Compare(R("Bench.A", 1000, 500, 0), R("Bench.A", 1000, 500, 48));
+
+        Assert.Equal(RegressionVerdict.Regressed, comparison.Verdict);
+        Assert.Equal(double.PositiveInfinity, comparison.AllocationRatio);
+    }
+
+    [Fact]
+    public void Compare_ZeroToZeroAllocation_IsUnchanged()
+    {
+        var comparison = Compare(R("Bench.A", 100, 1, 0), R("Bench.A", 100, 1, 0));
+
+        Assert.Equal(RegressionVerdict.Unchanged, comparison.Verdict);
+        Assert.Equal(1.0, comparison.AllocationRatio);
+    }
+
+    [Fact]
+    public void Compare_ZeroToNonZeroAllocationWithAllocationCheckDisabled_IsNotAllocationRegression()
+    {
+        var thresholds = new RegressionThresholds { AllocationRegressionRatio = null };
+
+        var comparison = Compare(R("Bench.A", 100, 1, 0), R("Bench.A", 100, 1, 48), thresholds);
+
+        Assert.Equal(RegressionVerdict.Unchanged, comparison.Verdict);
+        Assert.Equal(double.PositiveInfinity, comparison.AllocationRatio);
+    }
+
+    [Fact]
     public void Compare_AllocationDropsTwentyPercentWithStableTime_IsImproved()
     {
         var comparison = Compare(R("Bench.A", 100, 1, 1000), R("Bench.A", 100, 1, 800));

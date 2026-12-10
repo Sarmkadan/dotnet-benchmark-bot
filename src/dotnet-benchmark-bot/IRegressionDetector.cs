@@ -89,7 +89,10 @@ public interface IRegressionDetector
 /// <item>The time delta is trusted only if <c>|candidate - baseline|</c> exceeds
 /// <see cref="RegressionThresholds.NoiseSigma"/> times the larger of the two standard deviations.</item>
 /// <item>An allocation increase above <see cref="RegressionThresholds.AllocationRegressionRatio"/> is
-/// <see cref="RegressionVerdict.Regressed"/> regardless of the noise gate.</item>
+/// <see cref="RegressionVerdict.Regressed"/> regardless of the noise gate. A baseline of 0 B with a candidate
+/// above 0 B has an <see cref="BenchmarkComparison.AllocationRatio"/> of <see cref="double.PositiveInfinity"/>
+/// and is therefore always <see cref="RegressionVerdict.Regressed"/> when the check is enabled. 0 B to 0 B has
+/// an allocation ratio of 1.0, matching the 1.0 convention for <see cref="BenchmarkComparison.MeanRatio"/>.</item>
 /// <item>A trusted mean ratio above <see cref="RegressionThresholds.MeanRegressionRatio"/> (or infinite) is
 /// <see cref="RegressionVerdict.Regressed"/>; a trusted drop below
 /// <see cref="RegressionThresholds.MeanImprovementRatio"/> is <see cref="RegressionVerdict.Improved"/>.
@@ -147,8 +150,8 @@ public sealed class ThresholdRegressionDetector : IRegressionDetector
 
             double? allocationRatio = baseResult.AllocatedBytes is { } baseBytes
                 && candResult.AllocatedBytes is { } candBytes
-                && baseBytes > 0
-                    ? (double)candBytes / baseBytes
+                && baseBytes >= 0
+                    ? ComputeAllocationRatio(baseBytes, candBytes)
                     : null;
 
             var verdict = Classify(baseResult, candResult, meanRatio, allocationRatio, thresholds);
@@ -157,6 +160,16 @@ public sealed class ThresholdRegressionDetector : IRegressionDetector
         }
 
         return comparisons;
+    }
+
+    private static double ComputeAllocationRatio(long baseBytes, long candBytes)
+    {
+        if (baseBytes == 0)
+        {
+            return candBytes == 0 ? 1.0 : double.PositiveInfinity;
+        }
+
+        return (double)candBytes / baseBytes;
     }
 
     private static void ValidateFullNames(IReadOnlyList<BenchmarkResult> results, string paramName)

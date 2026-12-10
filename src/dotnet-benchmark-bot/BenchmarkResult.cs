@@ -20,7 +20,7 @@ public sealed record BenchmarkResult(
 /// <param name="Baseline">Baseline measurement, or <see langword="null"/> if the benchmark is new.</param>
 /// <param name="Candidate">Candidate measurement, or <see langword="null"/> if the benchmark was removed.</param>
 /// <param name="MeanRatio">Candidate mean divided by baseline mean. Values above 1.0 indicate a slowdown.</param>
-/// <param name="AllocationRatio">Candidate allocations divided by baseline allocations, or <see langword="null"/> when unavailable.</param>
+/// <param name="AllocationRatio">Candidate allocations divided by baseline allocations, or <see langword="null"/> when unavailable. A zero baseline gives <see cref="double.PositiveInfinity"/> when the candidate allocates and 1.0 when both are zero.</param>
 /// <param name="Verdict">Classification of the change.</param>
 public sealed record BenchmarkComparison(
     string FullName,

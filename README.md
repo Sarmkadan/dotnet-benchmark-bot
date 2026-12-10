@@ -253,7 +253,7 @@ dotnet add package DotnetBenchmarkBot
 | `Added` | Present only in the candidate run |
 | `Removed` | Present only in the baseline run |
 
-An allocation regression is reported even when the time delta is not trusted. A time verdict takes precedence over an allocation improvement.
+An allocation regression is reported even when the time delta is not trusted. A time verdict takes precedence over an allocation improvement. Going from 0 B to any positive allocation is always `Regressed` (its allocation ratio is `+inf`) when `AllocationRegressionRatio` is set, and 0 B to 0 B is `Unchanged`.
 
 ## Report format
 
