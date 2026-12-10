@@ -98,11 +98,7 @@ await using var provider = services.BuildServiceProvider();
 var pipeline = provider.GetRequiredService<BenchmarkPipeline>();
 var options = provider.GetRequiredService<IOptions<BenchmarkBotOptions>>().Value;
 
-PullRequestRef? pullRequest = null;
-if (options.PullRequest is not null)
-{
-    GitHubActionsContext.TryParsePullRequestRef(options.PullRequest, out pullRequest);
-}
+options.TryGetPullRequestRef(out var pullRequest);
 
 var result = await pipeline.RunAsync(
     options.BaselineDirectory,

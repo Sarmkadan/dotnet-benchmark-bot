@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace DotnetBenchmarkBot;
 
@@ -12,10 +11,6 @@ public sealed class BenchmarkBotOptions
     /// Name of the configuration section these options are bound from.
     /// </summary>
     public const string SectionName = "BenchmarkBot";
-
-    private static readonly Regex PullRequestPattern = new(
-        @"^[^/\s]+/[^/\s#]+#[1-9][0-9]*$",
-        RegexOptions.CultureInvariant);
 
     /// <summary>
     /// Directory containing the baseline BenchmarkDotNet <c>*-report-full.json</c> files.
@@ -83,7 +78,7 @@ public sealed class BenchmarkBotOptions
             problems.Add($"{nameof(Report)}.{nameof(ReportFormatOptions.CollapseAfterRows)} must be at least 1 (was {Report.CollapseAfterRows}).");
         }
 
-        if (PullRequest is not null && !PullRequestPattern.IsMatch(PullRequest))
+        if (PullRequest is not null && !GitHubActionsContext.TryParsePullRequestRef(PullRequest, out _))
         {
             problems.Add($"{nameof(PullRequest)} must be in 'owner/repo#N' form (was '{PullRequest}').");
         }
@@ -100,5 +95,26 @@ public sealed class BenchmarkBotOptions
         }
 
         throw new InvalidOperationException(message.ToString());
+    }
+
+    /// <summary>
+    /// Parses <see cref="PullRequest"/> into a <see cref="PullRequestRef"/> using the same rules as <see cref="GitHubActionsContext.TryParsePullRequestRef"/>.
+    /// </summary>
+    /// <param name="pullRequest">
+    /// When this method returns <see langword="true"/>, the parsed reference; otherwise <see langword="null"/>.
+    /// </param>
+    /// <returns>
+    /// <see langword="false"/> when <see cref="PullRequest"/> is <see langword="null"/> or not a valid <c>owner/repo#N</c> reference; otherwise <see langword="true"/>.
+    /// Does not throw for invalid values.
+    /// </returns>
+    public bool TryGetPullRequestRef(out PullRequestRef? pullRequest)
+    {
+        if (PullRequest is null)
+        {
+            pullRequest = null;
+            return false;
+        }
+
+        return GitHubActionsContext.TryParsePullRequestRef(PullRequest, out pullRequest);
     }
 }
