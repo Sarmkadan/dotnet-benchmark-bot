@@ -223,7 +223,7 @@ Returning a non-zero exit code fails the job, which fails the workflow run.
 
 - **Comment not updated (marker mismatch).** The bot finds its comment by searching existing comment bodies for `Marker` (default `<!-- dotnet-benchmark-bot -->`). If the marker changed between runs, or the marker line was removed from the comment, a new comment is posted instead of updating the old one. Keep `Marker` stable, and restore the line or delete the stale comment.
 - **403 from GitHub (missing `pull-requests: write`).** The comment is written with `GITHUB_TOKEN`, which needs `pull-requests: write` on the job, as in the workflow above. Runs from forked PRs get a read-only token, so they return 403 even when the permission is set.
-- **No reports found (need `--exporters json`, path must be the `results` folder).** The parser only reads `*-report-full.json` files, and only from the directory you pass. Run the benchmarks with `--exporters json`, and point the baseline and candidate paths at `artifacts/baseline/results` and `artifacts/pr/results`, not at `artifacts/baseline` or `artifacts/pr`.
+- **No reports found (need `--exporters json`, path must be the `results` folder).** The parser only reads `*-report-full.json` files, and only from the directory you pass. If that directory has none, the run fails with a `FileNotFoundException` naming the directory and pattern, instead of comparing against nothing. Run the benchmarks with `--exporters json`, and point the baseline and candidate paths at `artifacts/baseline/results` and `artifacts/pr/results`, not at `artifacts/baseline` or `artifacts/pr`. When the error says report files were found in a `results` subfolder, the path you passed is the parent folder; use that `results` path.
 
 ## Installation
 

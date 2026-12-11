@@ -25,6 +25,8 @@ public interface IBenchmarkReportParser
     /// <param name="cancellationToken">Token to cancel the parse.</param>
     /// <returns>All benchmark measurements across all report files; when a name repeats, the first occurrence in file-name order is kept.</returns>
     /// <exception cref="ArgumentException"><paramref name="artifactsDirectory"/> is <c>null</c>, empty, or whitespace.</exception>
+    /// <exception cref="DirectoryNotFoundException">The artifacts directory does not exist.</exception>
+    /// <exception cref="FileNotFoundException">The directory exists but holds no <c>*-report-full.json</c> file directly in it. The message names the directory and the expected pattern, and hints at <c>--exporters json</c> and the <c>results</c> folder, including a <c>results</c> subfolder when it holds reports.</exception>
     /// <exception cref="InvalidDataException">A report file is malformed; the message names the file.</exception>
     Task<IReadOnlyList<BenchmarkResult>> ParseDirectoryAsync(string artifactsDirectory, CancellationToken cancellationToken = default);
 }
@@ -34,6 +36,8 @@ public interface IBenchmarkReportParser
 /// </summary>
 public sealed class JsonBenchmarkReportParser : IBenchmarkReportParser
 {
+    private const string ReportFilePattern = "*-report-full.json";
+
     /// <inheritdoc />
     /// <exception cref="ArgumentNullException"><paramref name="reportStream"/> is <c>null</c>.</exception>
     /// <exception cref="ArgumentException"><paramref name="reportStream"/> is not readable.</exception>
@@ -152,6 +156,7 @@ public sealed class JsonBenchmarkReportParser : IBenchmarkReportParser
     /// <inheritdoc />
     /// <exception cref="ArgumentException"><paramref name="artifactsDirectory"/> is <c>null</c>, empty, or whitespace.</exception>
     /// <exception cref="DirectoryNotFoundException">The artifacts directory does not exist.</exception>
+    /// <exception cref="FileNotFoundException">The directory holds no <c>*-report-full.json</c> file. See <see cref="IBenchmarkReportParser.ParseDirectoryAsync"/>.</exception>
     /// <exception cref="InvalidDataException">A report file is malformed; the message names the file.</exception>
     public Task<IReadOnlyList<BenchmarkResult>> ParseDirectoryAsync(string artifactsDirectory, CancellationToken cancellationToken = default)
     {
@@ -171,9 +176,14 @@ public sealed class JsonBenchmarkReportParser : IBenchmarkReportParser
             throw new DirectoryNotFoundException($"Benchmark artifacts directory not found: '{artifactsDirectory}'");
         }
 
-        var reportFiles = Directory.EnumerateFiles(artifactsDirectory, "*-report-full.json", SearchOption.TopDirectoryOnly)
+        var reportFiles = Directory.EnumerateFiles(artifactsDirectory, ReportFilePattern, SearchOption.TopDirectoryOnly)
             .OrderBy(path => Path.GetFileName(path), StringComparer.Ordinal)
             .ToList();
+
+        if (reportFiles.Count == 0)
+        {
+            throw new FileNotFoundException(BuildNoReportsMessage(artifactsDirectory), artifactsDirectory);
+        }
 
         var results = new List<BenchmarkResult>();
         var seenFullNames = new HashSet<string>(StringComparer.Ordinal);
@@ -204,5 +214,25 @@ public sealed class JsonBenchmarkReportParser : IBenchmarkReportParser
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// Builds the error message for a directory that holds no report files.
+    /// </summary>
+    /// <param name="artifactsDirectory">The directory that was searched.</param>
+    /// <returns>A message naming the directory and pattern, with a hint about the parent artifacts folder when a <c>results</c> subfolder holds reports.</returns>
+    private static string BuildNoReportsMessage(string artifactsDirectory)
+    {
+        var message = $"No '{ReportFilePattern}' files found in '{artifactsDirectory}'. " +
+            "Run the benchmarks with '--exporters json' and pass the 'results' folder that BenchmarkDotNet writes under '--artifacts', not the folder above it.";
+
+        var resultsDirectory = Path.Combine(artifactsDirectory, "results");
+        if (Directory.Exists(resultsDirectory)
+            && Directory.EnumerateFiles(resultsDirectory, ReportFilePattern, SearchOption.TopDirectoryOnly).Any())
+        {
+            message += $" Report files were found in '{resultsDirectory}', so the path passed is probably the parent artifacts folder; use '{resultsDirectory}' instead.";
+        }
+
+        return message;
     }
 }

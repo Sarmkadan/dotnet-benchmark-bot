@@ -80,11 +80,47 @@ public class JsonBenchmarkReportParserDirectoryTests : IDisposable
     }
 
     [Fact]
-    public async Task ParseDirectoryAsync_EmptyDirectory_ReturnsEmptyList()
+    public async Task ParseDirectoryAsync_EmptyDirectory_ThrowsFileNotFoundWithHint()
     {
-        var results = await new JsonBenchmarkReportParser().ParseDirectoryAsync(_directory);
+        var exception = await Assert.ThrowsAsync<FileNotFoundException>(
+            () => new JsonBenchmarkReportParser().ParseDirectoryAsync(_directory));
 
-        Assert.Empty(results);
+        Assert.Contains(_directory, exception.Message);
+        Assert.Contains("*-report-full.json", exception.Message);
+        Assert.Contains("--exporters json", exception.Message);
+        Assert.Contains("'results' folder", exception.Message);
+        Assert.DoesNotContain("probably the parent artifacts folder", exception.Message);
+    }
+
+    [Fact]
+    public async Task ParseDirectoryAsync_OnlyNonMatchingJsonFiles_ThrowsFileNotFound()
+    {
+        WriteReport("Foo-report.json", ("MyBenchmarks.WrongSuffix()", 200.0));
+        WriteReport("Foo-report-full.json.bak", ("MyBenchmarks.WrongSuffix()", 200.0));
+        File.WriteAllText(Path.Combine(_directory, "settings.json"), "{}");
+
+        var exception = await Assert.ThrowsAsync<FileNotFoundException>(
+            () => new JsonBenchmarkReportParser().ParseDirectoryAsync(_directory));
+
+        Assert.Contains(_directory, exception.Message);
+        Assert.Contains("*-report-full.json", exception.Message);
+        Assert.Contains("--exporters json", exception.Message);
+    }
+
+    [Fact]
+    public async Task ParseDirectoryAsync_ParentDirectoryWithResultsChild_ThrowsFileNotFoundPointingAtResults()
+    {
+        var results = Path.Combine(_directory, "results");
+        Directory.CreateDirectory(results);
+        WriteReport(Path.Combine("results", "MyBenchmarks-report-full.json"), ("MyBenchmarks.Nested()", 100.0));
+
+        var exception = await Assert.ThrowsAsync<FileNotFoundException>(
+            () => new JsonBenchmarkReportParser().ParseDirectoryAsync(_directory));
+
+        Assert.Contains(_directory, exception.Message);
+        Assert.Contains(results, exception.Message);
+        Assert.Contains("probably the parent artifacts folder", exception.Message);
+        Assert.Contains("--exporters json", exception.Message);
     }
 
     [Fact]
