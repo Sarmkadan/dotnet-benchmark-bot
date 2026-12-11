@@ -149,17 +149,21 @@ jobs:
       - name: Benchmark PR head
         run: dotnet run -c Release --project benchmarks -- --exporters json --artifacts artifacts/pr
 
-      # Coming soon: no dotnet-benchmark-bot CLI is published yet, so this step will fail until it ships.
-      # Until then, call the library from a small console project (see Quick start).
-      - name: Compare and comment (coming soon)
+      - name: Install benchmark-bot
+        run: dotnet tool install --global DotnetBenchmarkBot.Cli
+
+      # Compares the two result folders, posts the Markdown comment and fails the job on regressions.
+      - name: Compare and comment
         run: >
-          dotnet benchmark-bot compare
+          benchmark-bot compare
           --baseline artifacts/baseline/results
           --candidate artifacts/pr/results
           --pr ${{ github.repository }}#${{ github.event.pull_request.number }}
 ```
 
 `--exporters json` writes the `*-report-full.json` files the parser reads. `--artifacts` places them under `results/` inside the folder you pass, which is why the bot paths end in `results`.
+
+`benchmark-bot compare` prints the Markdown report to stdout and posts it to the PR when `GITHUB_TOKEN` is set. Its exit code is `0` when regressions are within `--max-regressions` (default `0`), `1` when they are not, and `2` for a usage error. Run `benchmark-bot compare --help` for the full option list.
 
 ### Environment discovery
 

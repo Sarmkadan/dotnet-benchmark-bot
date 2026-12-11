@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\dotnet-benchmark-bot\dotnet-benchmark-bot.csproj" />
+    <ProjectReference Include="..\..\src\dotnet-benchmark-bot.Cli\dotnet-benchmark-bot.Cli.csproj" />
   </ItemGroup>
 
 </Project>
