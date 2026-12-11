@@ -23,6 +23,7 @@ public sealed class BenchmarkPipeline
     private readonly IRegressionDetector _detector;
     private readonly IComparisonReportFormatter _formatter;
     private readonly IPullRequestCommenter? _commenter;
+    private readonly GitHubStepSummaryWriter? _stepSummaryWriter;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="BenchmarkPipeline"/> class.
@@ -31,12 +32,14 @@ public sealed class BenchmarkPipeline
     /// <param name="detector">Detector that classifies each baseline/candidate pair.</param>
     /// <param name="formatter">Formatter that renders the comparisons as Markdown.</param>
     /// <param name="commenter">Optional commenter that posts the Markdown to a pull request; <see langword="null"/> disables commenting.</param>
+    /// <param name="stepSummaryWriter">Optional writer that appends the Markdown to the job summary; <see langword="null"/> disables the summary.</param>
     /// <exception cref="ArgumentNullException">A required stage (<paramref name="parser"/>, <paramref name="detector"/> or <paramref name="formatter"/>) is <see langword="null"/>.</exception>
     public BenchmarkPipeline(
         IBenchmarkReportParser parser,
         IRegressionDetector detector,
         IComparisonReportFormatter formatter,
-        IPullRequestCommenter? commenter = null)
+        IPullRequestCommenter? commenter = null,
+        GitHubStepSummaryWriter? stepSummaryWriter = null)
     {
         ArgumentNullException.ThrowIfNull(parser);
         ArgumentNullException.ThrowIfNull(detector);
@@ -46,6 +49,7 @@ public sealed class BenchmarkPipeline
         _detector = detector;
         _formatter = formatter;
         _commenter = commenter;
+        _stepSummaryWriter = stepSummaryWriter;
     }
 
     /// <summary>
@@ -79,6 +83,12 @@ public sealed class BenchmarkPipeline
 
         var comparisons = _detector.Compare(baselineTask.Result, candidateTask.Result, thresholds);
         var markdown = _formatter.Format(comparisons, formatOptions);
+
+        // The summary is written before commenting so it survives a failed comment, e.g. a read-only token on a fork PR.
+        if (_stepSummaryWriter is not null)
+        {
+            await _stepSummaryWriter.AppendAsync(markdown, cancellationToken);
+        }
 
         Uri? commentUrl = null;
         if (_commenter is not null && pullRequest is not null)

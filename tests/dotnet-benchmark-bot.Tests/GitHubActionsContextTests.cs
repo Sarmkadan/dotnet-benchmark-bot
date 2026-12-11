@@ -31,6 +31,22 @@ public class GitHubActionsContextTests
     }
 
     [Fact]
+    public void FromVariables_StepSummaryVariable_PicksUpPath()
+    {
+        var context = GitHubActionsContext.FromVariables(Lookup(("GITHUB_STEP_SUMMARY", "/tmp/summary.md")));
+
+        Assert.Equal("/tmp/summary.md", context.StepSummaryPath);
+    }
+
+    [Fact]
+    public void FromVariables_EmptyStepSummaryVariable_IsNull()
+    {
+        var context = GitHubActionsContext.FromVariables(Lookup(("GITHUB_STEP_SUMMARY", "")));
+
+        Assert.Null(context.StepSummaryPath);
+    }
+
+    [Fact]
     public void FromVariables_PullRequestRef_ResolvesNumberFromRef()
     {
         var context = GitHubActionsContext.FromVariables(Lookup(

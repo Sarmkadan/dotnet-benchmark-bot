@@ -69,6 +69,34 @@ public class BenchmarkPipelineTests
     }
 
     [Fact]
+    public async Task RunAsync_WithStepSummaryWriterAndNoCommenter_AppendsMarkdownToSummary()
+    {
+        var parser = new FakeParser();
+        parser.Add(BaselinePath, new BenchmarkResult("Bench.A", 100, 0, null));
+        parser.Add(CandidatePath, new BenchmarkResult("Bench.A", 150, 0, null));
+        var summaryPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".md");
+        try
+        {
+            var pipeline = new BenchmarkPipeline(
+                parser,
+                new ThresholdRegressionDetector(),
+                new MarkdownComparisonReportFormatter(),
+                commenter: null,
+                stepSummaryWriter: new GitHubStepSummaryWriter(summaryPath));
+
+            var result = await pipeline.RunAsync(BaselinePath, CandidatePath);
+
+            Assert.Null(result.CommentUrl);
+            var expected = result.Markdown.EndsWith('\n') ? result.Markdown : result.Markdown + "\n";
+            Assert.Equal(expected, await File.ReadAllTextAsync(summaryPath));
+        }
+        finally
+        {
+            File.Delete(summaryPath);
+        }
+    }
+
+    [Fact]
     public async Task RunAsync_WithCommenterButNoPullRequest_DoesNotCallCommenter()
     {
         var parser = new FakeParser();

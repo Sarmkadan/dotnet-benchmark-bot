@@ -95,11 +95,16 @@ internal static class Program
                 ? new GitHubPullRequestCommenter(httpClient, token)
                 : null;
 
+            var stepSummary = environment.StepSummaryPath is { } summaryPath
+                ? new GitHubStepSummaryWriter(summaryPath)
+                : null;
+
             var pipeline = new BenchmarkPipeline(
                 new JsonBenchmarkReportParser(),
                 new ThresholdRegressionDetector(),
                 new MarkdownComparisonReportFormatter(),
-                commenter);
+                commenter,
+                stepSummary);
 
             var thresholds = new RegressionThresholds
             {

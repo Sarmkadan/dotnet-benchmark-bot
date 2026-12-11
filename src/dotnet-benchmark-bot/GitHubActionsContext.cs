@@ -7,17 +7,18 @@ namespace DotnetBenchmarkBot;
 /// Discovers the pull request that a GitHub Actions run is building from the runner's environment variables.
 /// </summary>
 /// <remarks>
-/// Reads <c>GITHUB_ACTIONS</c>, <c>GITHUB_TOKEN</c>, <c>GITHUB_REPOSITORY</c>, <c>GITHUB_REF</c> and <c>GITHUB_EVENT_PATH</c>.
+/// Reads <c>GITHUB_ACTIONS</c>, <c>GITHUB_TOKEN</c>, <c>GITHUB_REPOSITORY</c>, <c>GITHUB_REF</c>, <c>GITHUB_EVENT_PATH</c> and <c>GITHUB_STEP_SUMMARY</c>.
 /// The pull request number comes from <c>GITHUB_REF</c> when it has the form <c>refs/pull/{number}/merge</c>;
 /// otherwise it comes from the event payload at <c>GITHUB_EVENT_PATH</c>.
 /// </remarks>
 public sealed class GitHubActionsContext
 {
-    private GitHubActionsContext(bool isGitHubActions, string? token, PullRequestRef? pullRequest)
+    private GitHubActionsContext(bool isGitHubActions, string? token, PullRequestRef? pullRequest, string? stepSummaryPath)
     {
         IsGitHubActions = isGitHubActions;
         Token = token;
         PullRequest = pullRequest;
+        StepSummaryPath = stepSummaryPath;
     }
 
     /// <summary>
@@ -29,6 +30,12 @@ public sealed class GitHubActionsContext
     /// Gets the pull request being built, or <see langword="null"/> unless the owner, repository and number are all resolved.
     /// </summary>
     public PullRequestRef? PullRequest { get; }
+
+    /// <summary>
+    /// Gets the job summary file from <c>GITHUB_STEP_SUMMARY</c>, or <see langword="null"/> when the variable is unset or empty.
+    /// Several steps append to this shared file, so it must be appended to rather than overwritten.
+    /// </summary>
+    public string? StepSummaryPath { get; }
 
     /// <summary>
     /// Gets a value indicating whether the process runs inside GitHub Actions, i.e. <c>GITHUB_ACTIONS</c> is <c>true</c>.
@@ -74,7 +81,13 @@ public sealed class GitHubActionsContext
             }
         }
 
-        return new GitHubActionsContext(isGitHubActions, token, pullRequest);
+        var stepSummaryPath = getVariable("GITHUB_STEP_SUMMARY");
+        if (string.IsNullOrEmpty(stepSummaryPath))
+        {
+            stepSummaryPath = null;
+        }
+
+        return new GitHubActionsContext(isGitHubActions, token, pullRequest, stepSummaryPath);
     }
 
     /// <summary>

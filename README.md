@@ -176,6 +176,7 @@ jobs:
 | `GITHUB_REPOSITORY` | Owner and repository of `PullRequest` (`owner/repo`) |
 | `GITHUB_REF` | Pull request number when the ref is `refs/pull/{number}/merge` |
 | `GITHUB_EVENT_PATH` | Fallback number from the event payload (`pull_request.number`, or a top-level `number`) |
+| `GITHUB_STEP_SUMMARY` | `StepSummaryPath`, or `null` when unset or empty. Used by `GitHubStepSummaryWriter`, which appends the report to the job summary without a token |
 
 `PullRequest` is `null` unless the owner, repository and a positive number are all found.
 
