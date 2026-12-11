@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -88,8 +89,14 @@ public interface IPullRequestCommenter
 public sealed class GitHubPullRequestCommenter : IPullRequestCommenter
 {
     private static readonly JsonSerializerOptions s_json = new(JsonSerializerDefaults.Web);
+    private static readonly TimeSpan s_maxRetryAfter = TimeSpan.FromSeconds(60);
+    private static readonly Func<TimeSpan, CancellationToken, Task> s_defaultDelay = (delay, cancellationToken) => Task.Delay(delay, cancellationToken);
+
+    private const int MaxAttempts = 3;
+    private const int MaxErrorMessageLength = 500;
 
     private readonly HttpClient _httpClient;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay = s_defaultDelay;
 
     /// <summary>
     /// Creates a commenter that authenticates with a GitHub token (typically <c>GITHUB_TOKEN</c>).
@@ -127,6 +134,20 @@ public sealed class GitHubPullRequestCommenter : IPullRequestCommenter
         {
             headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         }
+    }
+
+    /// <summary>
+    /// Creates a commenter whose retry backoff is performed by <paramref name="delay"/> instead of <see cref="Task.Delay(TimeSpan, CancellationToken)"/>.
+    /// </summary>
+    /// <param name="httpClient">Client used for API calls. See the public constructor.</param>
+    /// <param name="token">Personal access token or Actions token. See the public constructor.</param>
+    /// <param name="delay">Waits for the given backoff before a retry. Receives the caller's cancellation token.</param>
+    internal GitHubPullRequestCommenter(HttpClient httpClient, string token, Func<TimeSpan, CancellationToken, Task> delay)
+        : this(httpClient, token)
+    {
+        ArgumentNullException.ThrowIfNull(delay);
+
+        _delay = delay;
     }
 
     /// <inheritdoc />
@@ -186,25 +207,126 @@ public sealed class GitHubPullRequestCommenter : IPullRequestCommenter
 
     private async Task<T> SendAsync<T>(HttpMethod method, string url, string? body, CancellationToken cancellationToken)
     {
-        using var request = new HttpRequestMessage(method, url);
-        if (body is not null)
+        for (var attempt = 1; ; attempt++)
         {
-            request.Content = JsonContent.Create(new { body }, options: s_json);
-        }
+            // A sent request cannot be reused, so every attempt builds a new request and content.
+            using var request = new HttpRequestMessage(method, url);
+            if (body is not null)
+            {
+                request.Content = JsonContent.Create(new { body }, options: s_json);
+            }
 
+            using var response = await SendOnceAsync(method, url, request, cancellationToken);
+            if (response.IsSuccessStatusCode)
+            {
+                return await ReadResultAsync<T>(method, url, response, cancellationToken);
+            }
+
+            if (attempt < MaxAttempts && IsRetryable(response))
+            {
+                await _delay(RetryDelay(response, attempt), cancellationToken);
+                continue;
+            }
+
+            throw await CreateFailureAsync(method, url, response, cancellationToken);
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendOnceAsync(HttpMethod method, string url, HttpRequestMessage request, CancellationToken cancellationToken)
+    {
         try
         {
-            using var response = await _httpClient.SendAsync(request, cancellationToken);
-            response.EnsureSuccessStatusCode();
+            return await _httpClient.SendAsync(request, cancellationToken);
+        }
+        catch (HttpRequestException ex)
+        {
+            throw WrapFailure(method, url, ex);
+        }
+    }
 
+    private async Task<T> ReadResultAsync<T>(HttpMethod method, string url, HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        try
+        {
             var result = await response.Content.ReadFromJsonAsync<T>(s_json, cancellationToken);
             return result ?? throw new InvalidOperationException($"GitHub API returned an empty body for {method} {url}.");
         }
         catch (HttpRequestException ex)
         {
-            throw new HttpRequestException($"GitHub API request {method} {url} failed with status {(int?)ex.StatusCode}: {ex.Message}", ex, ex.StatusCode);
+            throw WrapFailure(method, url, ex);
         }
     }
+
+    /// <summary>
+    /// Returns true for 429 and 5xx, and for 403 when the response says it is a rate limit (Retry-After or <c>x-ratelimit-remaining: 0</c>).
+    /// </summary>
+    private static bool IsRetryable(HttpResponseMessage response)
+    {
+        if (response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500)
+        {
+            return true;
+        }
+
+        return response.StatusCode == HttpStatusCode.Forbidden
+            && (response.Headers.RetryAfter is not null || IsRateLimitExhausted(response));
+    }
+
+    private static bool IsRateLimitExhausted(HttpResponseMessage response) =>
+        response.Headers.TryGetValues("x-ratelimit-remaining", out var values) && values.Any(v => v.Trim() == "0");
+
+    /// <summary>
+    /// Honours <c>Retry-After</c> (seconds or HTTP date), capped at 60 seconds. Without it, backs off 1 s, then 2 s.
+    /// </summary>
+    private static TimeSpan RetryDelay(HttpResponseMessage response, int attempt)
+    {
+        var retryAfter = response.Headers.RetryAfter;
+        if (retryAfter is null)
+        {
+            return TimeSpan.FromSeconds(1 << (attempt - 1));
+        }
+
+        var wait = retryAfter.Delta ?? (retryAfter.Date - DateTimeOffset.UtcNow) ?? TimeSpan.Zero;
+        return wait < TimeSpan.Zero ? TimeSpan.Zero : wait > s_maxRetryAfter ? s_maxRetryAfter : wait;
+    }
+
+    private static async Task<HttpRequestException> CreateFailureAsync(HttpMethod method, string url, HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        var gitHubMessage = await ReadGitHubMessageAsync(response, cancellationToken);
+        var detail = gitHubMessage is null ? "." : $": {gitHubMessage}";
+
+        return new HttpRequestException($"GitHub API request {method} {url} failed with status {(int)response.StatusCode}{detail}", null, response.StatusCode);
+    }
+
+    /// <summary>
+    /// Reads the <c>message</c> field of GitHub's JSON error body, truncated to 500 characters. Returns null for any other body.
+    /// </summary>
+    private static async Task<string?> ReadGitHubMessageAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        var text = await response.Content.ReadAsStringAsync(cancellationToken);
+        try
+        {
+            using var document = JsonDocument.Parse(text);
+            if (document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("message", out var element)
+                && element.ValueKind == JsonValueKind.String)
+            {
+                var message = element.GetString()?.Trim();
+                if (!string.IsNullOrEmpty(message))
+                {
+                    return message.Length > MaxErrorMessageLength ? message[..MaxErrorMessageLength] : message;
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // Not JSON (for example an HTML page from a proxy); the status code alone is reported.
+        }
+
+        return null;
+    }
+
+    private static HttpRequestException WrapFailure(HttpMethod method, string url, HttpRequestException ex) =>
+        new($"GitHub API request {method} {url} failed with status {(int?)ex.StatusCode}: {ex.Message}", ex, ex.StatusCode);
 
     private sealed record IssueComment(
         [property: JsonPropertyName("id")] long Id,

@@ -339,6 +339,175 @@ public class GitHubPullRequestCommenterTests
         Assert.Equal("existing", captured.Authorization.Parameter);
     }
 
+    [Fact]
+    public async Task UpsertCommentAsync_ServiceUnavailableThenOk_RetriesAndSucceeds()
+    {
+        var handler = new StubHandler();
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.ServiceUnavailable, """{"message":"Service Unavailable"}"""));
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.OK, "[]"));
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.Created, """{"id":41,"body":"x","html_url":"https://github.com/o/r/pull/7#issuecomment-41"}"""));
+        var delays = new List<TimeSpan>();
+        using var httpClient = new HttpClient(handler);
+        var commenter = new GitHubPullRequestCommenter(httpClient, "tok", RecordDelay(delays));
+
+        var uri = await commenter.UpsertCommentAsync(new PullRequestRef("o", "r", 7), Marker + "\nbody", Marker);
+
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.Equal(HttpMethod.Get, handler.Requests[0].Method);
+        Assert.Equal(HttpMethod.Get, handler.Requests[1].Method);
+        Assert.Equal(HttpMethod.Post, handler.Requests[2].Method);
+        Assert.Equal(new Uri("https://github.com/o/r/pull/7#issuecomment-41"), uri);
+        Assert.Equal(new[] { TimeSpan.FromSeconds(1) }, delays);
+    }
+
+    [Fact]
+    public async Task UpsertCommentAsync_TooManyRequestsWithRetryAfter_HonoursRetryAfter()
+    {
+        var handler = new StubHandler();
+        handler.Enqueue(_ => ResponseWithRetryAfter(HttpStatusCode.TooManyRequests, TimeSpan.FromSeconds(7)));
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.OK, "[]"));
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.Created, """{"id":42,"body":"x","html_url":"https://github.com/o/r/pull/7#issuecomment-42"}"""));
+        var delays = new List<TimeSpan>();
+        using var httpClient = new HttpClient(handler);
+        var commenter = new GitHubPullRequestCommenter(httpClient, "tok", RecordDelay(delays));
+
+        await commenter.UpsertCommentAsync(new PullRequestRef("o", "r", 7), Marker + "\nbody", Marker);
+
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.Equal(new[] { TimeSpan.FromSeconds(7) }, delays);
+    }
+
+    [Fact]
+    public async Task UpsertCommentAsync_RetryAfterLongerThanCap_DelayIsCappedAt60Seconds()
+    {
+        var handler = new StubHandler();
+        handler.Enqueue(_ => ResponseWithRetryAfter(HttpStatusCode.TooManyRequests, TimeSpan.FromHours(1)));
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.OK, "[]"));
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.Created, """{"id":43,"body":"x","html_url":"https://github.com/o/r/pull/7#issuecomment-43"}"""));
+        var delays = new List<TimeSpan>();
+        using var httpClient = new HttpClient(handler);
+        var commenter = new GitHubPullRequestCommenter(httpClient, "tok", RecordDelay(delays));
+
+        await commenter.UpsertCommentAsync(new PullRequestRef("o", "r", 7), Marker + "\nbody", Marker);
+
+        Assert.Equal(new[] { TimeSpan.FromSeconds(60) }, delays);
+    }
+
+    [Fact]
+    public async Task UpsertCommentAsync_PlainForbidden_IsNotRetriedAndIncludesGitHubMessage()
+    {
+        var handler = new StubHandler();
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.Forbidden, """{"message":"Resource not accessible by integration"}"""));
+        var delays = new List<TimeSpan>();
+        using var httpClient = new HttpClient(handler);
+        var commenter = new GitHubPullRequestCommenter(httpClient, "tok", RecordDelay(delays));
+
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            commenter.UpsertCommentAsync(new PullRequestRef("o", "r", 7), Marker + "\nbody", Marker));
+
+        Assert.Single(handler.Requests);
+        Assert.Empty(delays);
+        Assert.Contains("403", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("Resource not accessible by integration", ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("tok", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UpsertCommentAsync_ForbiddenRateLimitExhausted_IsRetried()
+    {
+        var handler = new StubHandler();
+        handler.Enqueue(_ =>
+        {
+            var response = JsonResponse(HttpStatusCode.Forbidden, """{"message":"API rate limit exceeded"}""");
+            response.Headers.Add("x-ratelimit-remaining", "0");
+            return response;
+        });
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.OK, "[]"));
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.Created, """{"id":44,"body":"x","html_url":"https://github.com/o/r/pull/7#issuecomment-44"}"""));
+        var delays = new List<TimeSpan>();
+        using var httpClient = new HttpClient(handler);
+        var commenter = new GitHubPullRequestCommenter(httpClient, "tok", RecordDelay(delays));
+
+        await commenter.UpsertCommentAsync(new PullRequestRef("o", "r", 7), Marker + "\nbody", Marker);
+
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.Equal(new[] { TimeSpan.FromSeconds(1) }, delays);
+    }
+
+    [Fact]
+    public async Task UpsertCommentAsync_ServerErrorOnEveryAttempt_ThrowsAfterThreeAttemptsWithExponentialBackoff()
+    {
+        var handler = new StubHandler();
+        for (var i = 0; i < 3; i++)
+        {
+            handler.Enqueue(_ => JsonResponse(HttpStatusCode.BadGateway, "<html>bad gateway</html>"));
+        }
+
+        var delays = new List<TimeSpan>();
+        using var httpClient = new HttpClient(handler);
+        var commenter = new GitHubPullRequestCommenter(httpClient, "tok", RecordDelay(delays));
+
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            commenter.UpsertCommentAsync(new PullRequestRef("o", "r", 7), Marker + "\nbody", Marker));
+
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.Equal(new[] { TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2) }, delays);
+        Assert.Equal(HttpStatusCode.BadGateway, ex.StatusCode);
+        Assert.Contains("502", ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("bad gateway", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UpsertCommentAsync_LongGitHubMessage_IsTruncatedInException()
+    {
+        var handler = new StubHandler();
+        var longMessage = new string('x', 1000);
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.UnprocessableEntity, $"{{\"message\":\"{longMessage}\"}}"));
+        using var httpClient = new HttpClient(handler);
+        var commenter = new GitHubPullRequestCommenter(httpClient, "tok", RecordDelay(new List<TimeSpan>()));
+
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            commenter.UpsertCommentAsync(new PullRequestRef("o", "r", 7), Marker + "\nbody", Marker));
+
+        Assert.Contains(new string('x', 500), ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(new string('x', 501), ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UpsertCommentAsync_CancelledDuringBackoff_ThrowsOperationCanceledException()
+    {
+        var handler = new StubHandler();
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.ServiceUnavailable, "{}"));
+        using var cts = new CancellationTokenSource();
+        using var httpClient = new HttpClient(handler);
+        // The backoff is "in progress" when the caller cancels; the real Task.Delay then observes the token.
+        Func<TimeSpan, CancellationToken, Task> cancelDuringDelay = (delay, cancellationToken) =>
+        {
+            cts.Cancel();
+            return Task.Delay(delay, cancellationToken);
+        };
+        var commenter = new GitHubPullRequestCommenter(httpClient, "tok", cancelDuringDelay);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            commenter.UpsertCommentAsync(new PullRequestRef("o", "r", 7), Marker + "\nbody", Marker, cts.Token));
+
+        Assert.Single(handler.Requests);
+    }
+
+    private static Func<TimeSpan, CancellationToken, Task> RecordDelay(List<TimeSpan> delays) =>
+        (delay, _) =>
+        {
+            delays.Add(delay);
+            return Task.CompletedTask;
+        };
+
+    private static HttpResponseMessage ResponseWithRetryAfter(HttpStatusCode status, TimeSpan retryAfter)
+    {
+        var response = JsonResponse(status, """{"message":"slow down"}""");
+        response.Headers.RetryAfter = new RetryConditionHeaderValue(retryAfter);
+        return response;
+    }
+
     private static string CommentJson(int id, string body) =>
         $"{{\"id\":{id},\"body\":\"{body}\",\"html_url\":\"https://github.com/o/r/pull/7#issuecomment-{id}\"}}";
 
