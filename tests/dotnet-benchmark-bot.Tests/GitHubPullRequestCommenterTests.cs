@@ -187,6 +187,164 @@ public class GitHubPullRequestCommenterTests
         Assert.All(handler.Requests, r => Assert.StartsWith("/repos/", r.Path, StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task UpsertCommentAsync_MarkerOnSecondPage_PatchesCommentFromSecondPage()
+    {
+        var handler = new StubHandler();
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.OK, CommentsPage(100, firstId: 1000)));
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.OK, "[" + CommentJson(2001, Marker + "old") + "]"));
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.OK, """{"id":2001,"body":"x","html_url":"https://github.com/o/r/pull/7#issuecomment-2001"}"""));
+        using var httpClient = new HttpClient(handler);
+        var commenter = new GitHubPullRequestCommenter(httpClient, "tok");
+
+        await commenter.UpsertCommentAsync(new PullRequestRef("o", "r", 7), Marker + "\nbody", Marker);
+
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.Equal("/repos/o/r/issues/7/comments?per_page=100&page=1", handler.Requests[0].Path);
+        Assert.Equal("/repos/o/r/issues/7/comments?per_page=100&page=2", handler.Requests[1].Path);
+        Assert.Equal(HttpMethod.Patch, handler.Requests[2].Method);
+        Assert.Equal("/repos/o/r/issues/comments/2001", handler.Requests[2].Path);
+    }
+
+    [Fact]
+    public async Task UpsertCommentAsync_FullFirstPageAndEmptySecondPage_PostsNewComment()
+    {
+        var handler = new StubHandler();
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.OK, CommentsPage(100, firstId: 1000)));
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.OK, "[]"));
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.Created, """{"id":3001,"body":"x","html_url":"https://github.com/o/r/pull/7#issuecomment-3001"}"""));
+        using var httpClient = new HttpClient(handler);
+        var commenter = new GitHubPullRequestCommenter(httpClient, "tok");
+
+        await commenter.UpsertCommentAsync(new PullRequestRef("o", "r", 7), Marker + "\nbody", Marker);
+
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.Equal("/repos/o/r/issues/7/comments?per_page=100&page=1", handler.Requests[0].Path);
+        Assert.Equal("/repos/o/r/issues/7/comments?per_page=100&page=2", handler.Requests[1].Path);
+        Assert.Equal(HttpMethod.Post, handler.Requests[2].Method);
+        Assert.Equal("/repos/o/r/issues/7/comments", handler.Requests[2].Path);
+    }
+
+    [Fact]
+    public async Task UpsertCommentAsync_PartialFirstPage_DoesNotRequestSecondPage()
+    {
+        var handler = new StubHandler();
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.OK, CommentsPage(99, firstId: 1000)));
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.Created, """{"id":3002,"body":"x","html_url":"https://github.com/o/r/pull/7#issuecomment-3002"}"""));
+        using var httpClient = new HttpClient(handler);
+        var commenter = new GitHubPullRequestCommenter(httpClient, "tok");
+
+        await commenter.UpsertCommentAsync(new PullRequestRef("o", "r", 7), Marker + "\nbody", Marker);
+
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal("/repos/o/r/issues/7/comments?per_page=100&page=1", handler.Requests[0].Path);
+        Assert.Equal(HttpMethod.Post, handler.Requests[1].Method);
+        Assert.DoesNotContain(handler.Requests, r => r.Path.Contains("page=2", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task UpsertCommentAsync_CommentWithNullBody_IsSkippedAndMarkerCommentStillPatched()
+    {
+        var handler = new StubHandler();
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.OK, """
+            [
+              {"id":21,"body":null,"html_url":"https://github.com/o/r/pull/7#issuecomment-21"},
+              {"id":22,"body":"<!-- m -->old","html_url":"https://github.com/o/r/pull/7#issuecomment-22"}
+            ]
+            """));
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.OK, """{"id":22,"body":"x","html_url":"https://github.com/o/r/pull/7#issuecomment-22"}"""));
+        using var httpClient = new HttpClient(handler);
+        var commenter = new GitHubPullRequestCommenter(httpClient, "tok");
+
+        var uri = await commenter.UpsertCommentAsync(new PullRequestRef("o", "r", 7), Marker + "\nbody", Marker);
+
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(HttpMethod.Patch, handler.Requests[1].Method);
+        Assert.Equal("/repos/o/r/issues/comments/22", handler.Requests[1].Path);
+        Assert.Equal(new Uri("https://github.com/o/r/pull/7#issuecomment-22"), uri);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UpsertCommentAsync_WritePayload_IsSingleBodyPropertyWithMarkerOnce(bool existingComment)
+    {
+        var handler = new StubHandler();
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.OK, existingComment ? "[" + CommentJson(31, Marker + "old") + "]" : "[]"));
+        handler.Enqueue(_ => JsonResponse(existingComment ? HttpStatusCode.OK : HttpStatusCode.Created, """{"id":31,"body":"x","html_url":"https://github.com/o/r/pull/7#issuecomment-31"}"""));
+        using var httpClient = new HttpClient(handler);
+        var commenter = new GitHubPullRequestCommenter(httpClient, "tok");
+        var markdown = Marker + "\n## Results";
+
+        await commenter.UpsertCommentAsync(new PullRequestRef("o", "r", 7), markdown, Marker);
+
+        var write = handler.Requests[1];
+        Assert.Equal(existingComment ? HttpMethod.Patch : HttpMethod.Post, write.Method);
+        var payload = ReadOnlyBodyPayload(write.Body);
+        Assert.Equal(markdown, payload);
+        Assert.Equal(1, payload.Split(Marker, StringSplitOptions.None).Length - 1);
+    }
+
+    [Fact]
+    public async Task UpsertCommentAsync_ResponseWithoutBody_ThrowsInvalidOperationException()
+    {
+        var handler = new StubHandler();
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.OK, "null"));
+        using var httpClient = new HttpClient(handler);
+        var commenter = new GitHubPullRequestCommenter(httpClient, "tok");
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            commenter.UpsertCommentAsync(new PullRequestRef("o", "r", 7), Marker + "\nbody", Marker));
+
+        Assert.Contains("empty body", ex.Message, StringComparison.Ordinal);
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task UpsertCommentAsync_PreCancelledToken_ThrowsBeforeSendingRequest()
+    {
+        var handler = new StubHandler();
+        using var httpClient = new HttpClient(handler);
+        var commenter = new GitHubPullRequestCommenter(httpClient, "tok");
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            commenter.UpsertCommentAsync(new PullRequestRef("o", "r", 7), Marker + "\nbody", Marker, cts.Token));
+
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task UpsertCommentAsync_SharedClientAlreadyHasAuthorization_KeepsExistingAuthorization()
+    {
+        // Current behaviour: the constructor only sets Authorization when the shared client has none, so the token argument is ignored here.
+        var handler = new StubHandler();
+        HttpRequestHeaders? captured = null;
+        handler.Enqueue(req =>
+        {
+            captured = req.Headers;
+            return JsonResponse(HttpStatusCode.OK, "[]");
+        });
+        handler.Enqueue(_ => JsonResponse(HttpStatusCode.Created, """{"id":5,"body":"x","html_url":"https://github.com/o/r/pull/7#issuecomment-5"}"""));
+        using var httpClient = new HttpClient(handler);
+        httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", "existing");
+        var commenter = new GitHubPullRequestCommenter(httpClient, "tok");
+
+        await commenter.UpsertCommentAsync(new PullRequestRef("o", "r", 7), Marker + "\nbody", Marker);
+
+        Assert.NotNull(captured);
+        Assert.NotNull(captured.Authorization);
+        Assert.Equal("Basic", captured.Authorization.Scheme);
+        Assert.Equal("existing", captured.Authorization.Parameter);
+    }
+
+    private static string CommentJson(int id, string body) =>
+        $"{{\"id\":{id},\"body\":\"{body}\",\"html_url\":\"https://github.com/o/r/pull/7#issuecomment-{id}\"}}";
+
+    private static string CommentsPage(int count, int firstId) =>
+        "[" + string.Join(",", Enumerable.Range(firstId, count).Select(id => CommentJson(id, "looks good to me"))) + "]";
+
     private static HttpResponseMessage JsonResponse(HttpStatusCode status, string json) =>
         new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
 
@@ -194,6 +352,13 @@ public class GitHubPullRequestCommenterTests
     {
         using var doc = JsonDocument.Parse(json);
         return doc.RootElement.GetProperty("body").GetString();
+    }
+
+    private static string ReadOnlyBodyPayload(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal(new[] { "body" }, doc.RootElement.EnumerateObject().Select(p => p.Name).ToArray());
+        return doc.RootElement.GetProperty("body").GetString()!;
     }
 }
 
@@ -218,6 +383,9 @@ internal sealed class StubHandler : HttpMessageHandler
     /// <inheritdoc />
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        // Like a real transport, a cancelled token stops the request before it is recorded or answered.
+        cancellationToken.ThrowIfCancellationRequested();
+
         var body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
         Requests.Add((request.Method, request.RequestUri!.PathAndQuery, body));
 
