@@ -265,6 +265,7 @@ An allocation regression is reported even when the time delta is not trusted. A 
 | `CollapseAfterRows` | `25` | When more rows remain than this, `Regressed` rows stay in a `### Regressions` table and the rest move into a `<details>` block |
 | `Title` | `null` | Optional `##` heading rendered above the summary |
 | `Marker` | `<!-- dotnet-benchmark-bot -->` | Hidden first line used to find and update the existing PR comment. Keep it stable between runs |
+| `MaxLength` | `65000` | Maximum report length in characters, below GitHub's 65,536-character comment limit. When exceeded, non-regressed rows are dropped first, then regression rows, and a `_N more benchmarks omitted to fit the comment size limit._` line is appended. Rows are never cut partway. `null` disables the limit. Must be at least the marker length + title length + 1024 |
 
 Sample output from `Format(comparisons, new ReportFormatOptions { Title = "Benchmark comparison" })`, with one regression, one improvement and one unchanged benchmark (hidden by default). `Ratio` is the percent change in mean time:
 

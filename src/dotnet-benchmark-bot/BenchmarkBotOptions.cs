@@ -78,6 +78,14 @@ public sealed class BenchmarkBotOptions
             problems.Add($"{nameof(Report)}.{nameof(ReportFormatOptions.CollapseAfterRows)} must be at least 1 (was {Report.CollapseAfterRows}).");
         }
 
+        // Room for the marker, title, summary line, omission notice and one table row.
+        const int ReportReserve = 1024;
+        var minimumMaxLength = Report.Marker.Length + (Report.Title?.Length ?? 0) + ReportReserve;
+        if (Report.MaxLength is int maxLength && maxLength < minimumMaxLength)
+        {
+            problems.Add($"{nameof(Report)}.{nameof(ReportFormatOptions.MaxLength)} must be at least {minimumMaxLength} to fit the marker, title and summary (was {maxLength}).");
+        }
+
         if (PullRequest is not null && !GitHubActionsContext.TryParsePullRequestRef(PullRequest, out _))
         {
             problems.Add($"{nameof(PullRequest)} must be in 'owner/repo#N' form (was '{PullRequest}').");

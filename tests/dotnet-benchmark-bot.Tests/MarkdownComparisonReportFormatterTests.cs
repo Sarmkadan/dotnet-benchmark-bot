@@ -383,6 +383,97 @@ public class MarkdownComparisonReportFormatterTests
         Assert.DoesNotContain("</details>", output, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Format_MaxLength_KeepsOutputWithinLimitForManyRows()
+    {
+        var comparisons = ManyRows(5000, RegressionVerdict.Improved);
+
+        var output = new MarkdownComparisonReportFormatter().Format(comparisons);
+
+        Assert.True(output.Length <= 65_000, $"Output is {output.Length} characters.");
+    }
+
+    [Fact]
+    public void Format_MaxLength_RetainsRegressionsOverImprovements()
+    {
+        var comparisons = ManyRows(5000, RegressionVerdict.Improved)
+            .Concat(Enumerable.Range(0, 3).Select(i => C($"Bench.Slow{i}", RegressionVerdict.Regressed, 1.5)))
+            .ToList();
+
+        var output = new MarkdownComparisonReportFormatter().Format(comparisons);
+
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.Contains($"| `Bench.Slow{i}` |", output, StringComparison.Ordinal);
+        }
+
+        Assert.True(output.IndexOf("### Regressions", StringComparison.Ordinal) < output.IndexOf("<details>", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Format_MaxLength_OmittedNoticeCountsDroppedRows()
+    {
+        var comparisons = ManyRows(5000, RegressionVerdict.Improved);
+
+        var output = new MarkdownComparisonReportFormatter().Format(comparisons);
+
+        var shown = output.Split('\n').Count(line => line.StartsWith("| `Bench.Item", StringComparison.Ordinal));
+        var omitted = 5000 - shown;
+        Assert.True(omitted > 0, "Expected rows to be omitted.");
+        Assert.EndsWith($"_{omitted} more benchmarks omitted to fit the comment size limit._\n", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Format_MaxLength_TruncatesOnlyAtRowBoundaries_AndKeepsDetailsWellFormed()
+    {
+        var comparisons = ManyRows(5000, RegressionVerdict.Improved)
+            .Concat(Enumerable.Range(0, 3).Select(i => C($"Bench.Slow{i}", RegressionVerdict.Regressed, 1.5)))
+            .ToList();
+
+        var output = new MarkdownComparisonReportFormatter().Format(comparisons);
+
+        Assert.Equal(1, output.Split("<details>").Length - 1);
+        Assert.Equal(1, output.Split("</details>").Length - 1);
+        Assert.Contains("</details>\n\n_", output, StringComparison.Ordinal);
+
+        foreach (var line in output.Split('\n').Where(line => line.StartsWith("| `", StringComparison.Ordinal)))
+        {
+            Assert.EndsWith(" |", line, StringComparison.Ordinal);
+            Assert.Equal(7, line.Replace("\\|", string.Empty, StringComparison.Ordinal).Count(ch => ch == '|'));
+        }
+    }
+
+    [Fact]
+    public void Format_MaxLength_TruncatesRegressionRowsWhenTheyDoNotFit()
+    {
+        var comparisons = ManyRows(5000, RegressionVerdict.Regressed);
+
+        var output = new MarkdownComparisonReportFormatter().Format(comparisons);
+
+        Assert.True(output.Length <= 65_000, $"Output is {output.Length} characters.");
+        Assert.StartsWith("<!-- dotnet-benchmark-bot -->\n", output, StringComparison.Ordinal);
+        Assert.Contains("### Regressions\n\n", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("<details>", output, StringComparison.Ordinal);
+        Assert.Contains("more benchmarks omitted to fit the comment size limit._\n", output, StringComparison.Ordinal);
+        Assert.Contains("| `Bench.Item0` |", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Format_NullMaxLength_DisablesTruncation()
+    {
+        var comparisons = ManyRows(5000, RegressionVerdict.Improved);
+        var options = new ReportFormatOptions { MaxLength = null };
+
+        var output = new MarkdownComparisonReportFormatter().Format(comparisons, options);
+
+        Assert.True(output.Length > 65_000, $"Output is {output.Length} characters.");
+        Assert.DoesNotContain("omitted to fit", output, StringComparison.Ordinal);
+        Assert.Equal(5000, output.Split('\n').Count(line => line.StartsWith("| `Bench.Item", StringComparison.Ordinal)));
+    }
+
+    private static List<BenchmarkComparison> ManyRows(int count, RegressionVerdict verdict) =>
+        Enumerable.Range(0, count).Select(i => C($"Bench.Item{i}", verdict, verdict == RegressionVerdict.Regressed ? 1.5 : 0.5)).ToList();
+
     private static BenchmarkComparison C(
         string name,
         RegressionVerdict verdict,

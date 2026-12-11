@@ -35,6 +35,14 @@ public sealed class ReportFormatOptions
     /// instead of posting a duplicate. Default <c>&lt;!-- dotnet-benchmark-bot --&gt;</c>.
     /// </summary>
     public string Marker { get; init; } = "<!-- dotnet-benchmark-bot -->";
+
+    /// <summary>
+    /// Maximum length of the rendered report in characters, or <see langword="null"/> for no limit. Default 65000,
+    /// below GitHub's 65,536-character comment limit. When the report is longer, benchmarks not in the
+    /// <c>Regressed</c> verdict are dropped first, then regression rows, and a notice line states how many were omitted.
+    /// Rows and the closing <c>&lt;/details&gt;</c> are never cut partway.
+    /// </summary>
+    public int? MaxLength { get; init; } = 65_000;
 }
 
 /// <summary>
@@ -71,60 +79,153 @@ public sealed class MarkdownComparisonReportFormatter : IComparisonReportFormatt
 
         if (rows.Count <= options.CollapseAfterRows)
         {
-            AppendTable(builder, rows);
-            return builder.ToString();
+            var table = new StringBuilder();
+            AppendTable(table, rows);
+
+            if (options.MaxLength is null || builder.Length + table.Length <= options.MaxLength)
+            {
+                builder.Append(table);
+                return builder.ToString();
+            }
         }
 
         // Regressions stay visible above the fold; everything else goes into the collapsed block.
-        var regressed = rows.Where(r => r.Verdict == RegressionVerdict.Regressed).ToList();
-        var others = rows.Where(r => r.Verdict != RegressionVerdict.Regressed).ToList();
+        var regressed = rows.Where(r => r.Verdict == RegressionVerdict.Regressed).Select(RenderRow).ToList();
+        var others = rows.Where(r => r.Verdict != RegressionVerdict.Regressed).Select(RenderRow).ToList();
 
-        if (regressed.Count > 0)
+        return FormatSections(builder.ToString(), regressed, others, options.MaxLength);
+    }
+
+    // Keeps as many rows as fit in maxLength. Regressions are kept before any other row is considered, so an
+    // improvement is never shown while a regression is hidden.
+    private static string FormatSections(string header, IReadOnlyList<string> regressedRows, IReadOnlyList<string> otherRows, int? maxLength)
+    {
+        var shownRegressed = regressedRows.Count;
+        var shownOthers = otherRows.Count;
+
+        if (maxLength is int limit)
+        {
+            shownRegressed = LargestFitting(regressedRows.Count, count =>
+                AssembleSections(header, regressedRows, otherRows, count, 0).Length <= limit);
+
+            shownOthers = shownRegressed == regressedRows.Count
+                ? LargestFitting(otherRows.Count, count =>
+                    AssembleSections(header, regressedRows, otherRows, shownRegressed, count).Length <= limit)
+                : 0;
+        }
+
+        return AssembleSections(header, regressedRows, otherRows, shownRegressed, shownOthers);
+    }
+
+    private static string AssembleSections(
+        string header,
+        IReadOnlyList<string> regressedRows,
+        IReadOnlyList<string> otherRows,
+        int shownRegressed,
+        int shownOthers)
+    {
+        var builder = new StringBuilder(header);
+
+        if (shownRegressed > 0)
         {
             builder.Append("### Regressions\n\n");
-            AppendTable(builder, regressed);
+            AppendTableHeader(builder);
+            for (var i = 0; i < shownRegressed; i++)
+            {
+                builder.Append(regressedRows[i]);
+            }
 
-            if (others.Count > 0)
+            if (shownOthers > 0)
             {
                 builder.Append('\n');
             }
         }
 
-        if (others.Count > 0)
+        if (shownOthers > 0)
         {
-            var summary = regressed.Count > 0
-                ? $"Show {others.Count} other benchmarks"
-                : $"Show {others.Count} benchmarks";
+            var summary = regressedRows.Count > 0
+                ? $"Show {shownOthers} other benchmarks"
+                : $"Show {shownOthers} benchmarks";
 
             builder.Append("<details>\n<summary>").Append(summary).Append("</summary>\n\n");
-            AppendTable(builder, others);
+            AppendTableHeader(builder);
+            for (var i = 0; i < shownOthers; i++)
+            {
+                builder.Append(otherRows[i]);
+            }
+
             builder.Append("\n</details>\n");
+        }
+
+        var omitted = regressedRows.Count + otherRows.Count - shownRegressed - shownOthers;
+        if (omitted > 0)
+        {
+            if (shownRegressed > 0 || shownOthers > 0)
+            {
+                builder.Append('\n');
+            }
+
+            builder.Append(FormattableString.Invariant($"_{omitted} more benchmarks omitted to fit the comment size limit._\n"));
         }
 
         return builder.ToString();
     }
 
+    // Returns the largest count in [0, max] for which fits holds, assuming fits is monotonic. Returns 0 if none fits.
+    private static int LargestFitting(int max, Func<int, bool> fits)
+    {
+        var low = 0;
+        var high = max;
+
+        while (low < high)
+        {
+            var mid = low + ((high - low + 1) / 2);
+            if (fits(mid))
+            {
+                low = mid;
+            }
+            else
+            {
+                high = mid - 1;
+            }
+        }
+
+        return low;
+    }
+
     private static void AppendTable(StringBuilder sb, IEnumerable<BenchmarkComparison> rows)
     {
-        sb.Append("| Benchmark | Baseline | Candidate | Ratio | Alloc | Verdict |\n");
-        sb.Append("| --- | ---: | ---: | ---: | ---: | --- |\n");
+        AppendTableHeader(sb);
 
         foreach (var row in rows)
         {
-            var name = FormatName(row.FullName);
-            var baseline = row.Baseline is null ? "-" : DurationFormatter.FormatNanoseconds(row.Baseline.MeanNanoseconds);
-            var candidate = row.Candidate is null ? "-" : DurationFormatter.FormatNanoseconds(row.Candidate.MeanNanoseconds);
-            var ratio = DurationFormatter.FormatRatio(row.MeanRatio);
-            var alloc = ByteSizeFormatter.FormatDelta(row.Baseline?.AllocatedBytes, row.Candidate?.AllocatedBytes);
-
-            sb.Append("| ")
-                .Append(name).Append(" | ")
-                .Append(baseline).Append(" | ")
-                .Append(candidate).Append(" | ")
-                .Append(ratio).Append(" | ")
-                .Append(alloc).Append(" | ")
-                .Append(FormatVerdict(row.Verdict)).Append(" |\n");
+            sb.Append(RenderRow(row));
         }
+    }
+
+    private static void AppendTableHeader(StringBuilder sb)
+    {
+        sb.Append("| Benchmark | Baseline | Candidate | Ratio | Alloc | Verdict |\n");
+        sb.Append("| --- | ---: | ---: | ---: | ---: | --- |\n");
+    }
+
+    private static string RenderRow(BenchmarkComparison row)
+    {
+        var name = FormatName(row.FullName);
+        var baseline = row.Baseline is null ? "-" : DurationFormatter.FormatNanoseconds(row.Baseline.MeanNanoseconds);
+        var candidate = row.Candidate is null ? "-" : DurationFormatter.FormatNanoseconds(row.Candidate.MeanNanoseconds);
+        var ratio = DurationFormatter.FormatRatio(row.MeanRatio);
+        var alloc = ByteSizeFormatter.FormatDelta(row.Baseline?.AllocatedBytes, row.Candidate?.AllocatedBytes);
+
+        return new StringBuilder()
+            .Append("| ")
+            .Append(name).Append(" | ")
+            .Append(baseline).Append(" | ")
+            .Append(candidate).Append(" | ")
+            .Append(ratio).Append(" | ")
+            .Append(alloc).Append(" | ")
+            .Append(FormatVerdict(row.Verdict)).Append(" |\n")
+            .ToString();
     }
 
     // Wraps the name in a code span that a backtick inside the name cannot close early, and that

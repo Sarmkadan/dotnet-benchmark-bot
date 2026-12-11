@@ -23,6 +23,29 @@ public class BenchmarkBotOptionsTests
     }
 
     [Fact]
+    public void MaxLength_TooSmallForMarkerAndSummary_Throws()
+    {
+        var options = new BenchmarkBotOptions
+        {
+            Report = new ReportFormatOptions { MaxLength = 100 },
+        };
+
+        var ex = Assert.Throws<InvalidOperationException>(options.Validate);
+        Assert.Contains("MaxLength", ex.Message);
+    }
+
+    [Fact]
+    public void MaxLength_Null_Validates()
+    {
+        var options = new BenchmarkBotOptions
+        {
+            Report = new ReportFormatOptions { MaxLength = null },
+        };
+
+        options.Validate();
+    }
+
+    [Fact]
     public void PullRequest_Malformed_Throws()
     {
         var options = new BenchmarkBotOptions { PullRequest = "bad" };
